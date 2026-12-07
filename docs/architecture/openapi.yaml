@@ -1,0 +1,122 @@
+openapi: 3.0.3
+info:
+  title: Bank SMS Parser API
+  version: 1.0.0
+  description: Внутренний API подсказок для оператора. Банковские операции выполняются вне парсера.
+security:
+  - ServiceBearer: []
+paths:
+  /v1/parse:
+    post:
+      operationId: parseSms
+      summary: Извлечь намерение и суффикс карты из SMS
+      description: >
+        Для неоднозначного или неподдерживаемого SMS возвращается 200 со status=review.
+        Размер декодированного поля text проверяется в байтах UTF-8 на сервере.
+        Авторизация проверяется до разбора тела.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ParseRequest'
+            example:
+              request_id: r1
+              text: Заблокируйте карту 1234, потерял
+      responses:
+        '200':
+          description: SMS обработано
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ParseResult'
+              examples:
+                parsed:
+                  value: {request_id: r1, intent: block, card_last4: '1234', status: parsed}
+                review:
+                  value: {request_id: r2, intent: unknown, card_last4: null, status: review}
+        '400':
+          description: Невалидный JSON или отсутствующее, пустое либо неверно типизированное обязательное поле
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example: {code: invalid_request, message: Некорректный запрос}
+        '401':
+          description: Сервисный токен отсутствует или недействителен
+          headers:
+            WWW-Authenticate:
+              schema: {type: string}
+              example: Bearer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example: {code: unauthorized, message: Требуется сервисная авторизация}
+        '413':
+          description: Превышен лимит text в 2048 байт UTF-8 или защитный лимит тела HTTP
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example: {code: payload_too_large, message: Превышен допустимый размер запроса}
+        '500':
+          description: Внутренний сбой парсера
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example: {code: internal_error, message: Внутренняя ошибка сервиса}
+components:
+  securitySchemes:
+    ServiceBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  schemas:
+    ParseRequest:
+      type: object
+      required: [request_id, text]
+      properties:
+        request_id:
+          type: string
+          minLength: 1
+          description: Непустой технический идентификатор обращения без персональных данных. Клиент повторно использует его при повторной доставке.
+          example: r1
+        text:
+          type: string
+          minLength: 1
+          maxLength: 2048
+          x-max-utf8-bytes: 2048
+          description: Целое SMS. Основной предел составляет 2048 байт декодированного UTF-8. Более длинное значение получает 413.
+    ParseResult:
+      type: object
+      additionalProperties: false
+      required: [request_id, intent, card_last4, status]
+      properties:
+        request_id: {type: string, minLength: 1}
+        intent:
+          type: string
+          enum: [block, unblock, unknown]
+        card_last4:
+          type: string
+          nullable: true
+          pattern: '^[0-9]{4}$'
+          minLength: 4
+          maxLength: 4
+          description: Суффикс единственного кандидата либо null. Ведущие нули сохраняются.
+        status:
+          type: string
+          enum: [parsed, review]
+          description: parsed допускается при наличии единственного кандидата и однозначного поддерживаемого намерения. При review клиент скрывает подсказки.
+    Error:
+      type: object
+      additionalProperties: false
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          enum: [invalid_request, unauthorized, payload_too_large, internal_error]
+        message:
+          type: string
+          description: Фиксированное безопасное сообщение без SMS и технических деталей сбоя.
